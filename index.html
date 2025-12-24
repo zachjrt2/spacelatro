@@ -1,0 +1,2170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Card Roguelite</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+      font-family: Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+    
+    #game-container {
+      border: 3px solid #3498db;
+      border-radius: 10px;
+      box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+      overflow: hidden;
+    }
+    
+    #info-panel {
+      margin-top: 20px;
+      padding: 15px 30px;
+      background: rgba(44, 62, 80, 0.9);
+      border-radius: 8px;
+      color: #ecf0f1;
+      max-width: 800px;
+      text-align: center;
+    }
+    
+    #info-panel h3 {
+      margin: 0 0 10px 0;
+      color: #3498db;
+    }
+    
+    #info-panel p {
+      margin: 5px 0;
+      font-size: 14px;
+      color: #95a5a6;
+    }
+    
+    .controls {
+      display: flex;
+      gap: 10px;
+      margin-top: 15px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    
+    .control-btn {
+      padding: 8px 16px;
+      background: #27ae60;
+      border: none;
+      border-radius: 5px;
+      color: white;
+      font-weight: bold;
+      cursor: pointer;
+      transition: all 0.2s;
+      font-size: 14px;
+    }
+    
+    .control-btn:hover {
+      background: #2ecc71;
+      transform: scale(1.05);
+    }
+    
+    .control-btn.danger {
+      background: #e74c3c;
+    }
+    
+    .control-btn.danger:hover {
+      background: #ec7063;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container"></div>
+  
+  <div id="info-panel">
+    <h3>🎴 Card Roguelite</h3>
+    <p>Combine Poker strategy with Space Invaders action!</p>
+    <div class="controls">
+      <button class="control-btn" onclick="window.SaveSystem.saveGame(); alert('Game saved!')">
+        💾 Save Game
+      </button>
+      <button class="control-btn danger" onclick="if(confirm('Delete save?')) { window.SaveSystem.deleteSave(); location.reload(); }">
+        🗑️ Reset Progress
+      </button>
+    </div>
+  </div>
+  
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/phaser/3.55.2/phaser.min.js"></script>
+  <script>
+    // ============================================
+    // CONFIG.JS
+    // ============================================
+    const Config = {
+      TURRET: {
+        BASE_FIRE_RATE: 2000,
+        FIRE_RATE_UPGRADE_COST: 50,
+        FIRE_RATE_DECREASE: 100,
+        MIN_FIRE_RATE: 200,
+        BASE_DRAW_COUNT: 1,
+        DRAW_UPGRADE_COST: 100,
+        DRAW_COST_SCALING: 1.5,
+        MAX_DRAW_COUNT: 7,
+      },
+      ENEMY: {
+        BASE_HP: 20,
+        HP_GROWTH_RATE: 1.15,
+        HP_GROWTH_FLAT: 5,
+        BASE_GOLD_DROP: 5,
+        GOLD_GROWTH_RATE: 1.1,
+        SPAWN_INTERVAL: 3000,
+        SPAWN_INTERVAL_MIN: 1000,
+        SPAWN_SPEED_INCREASE: 50,
+        MOVE_SPEED: 30,
+        SPEED_INCREASE: 2,
+      },
+      WAVE: {
+        ENEMIES_PER_WAVE: 10,
+        ENEMIES_GROWTH: 2,
+        TIME_JUMP_COST: 200,
+        TIME_JUMP_WAVES: 5,
+        MAX_TIME_JUMP_LEVEL: 10,
+      },
+      DECK: {
+        CARD_PACK_COST: 75,
+        CARD_PACK_COUNT: 3,
+        CARD_PACK_SCALING: 1.3,
+        THIN_DECK_COST: 50,
+        THIN_DECK_SCALING: 1.4,
+        MIN_DECK_SIZE: 20,
+        PACK_WEIGHTS: {
+          '2-6': 10,
+          '7-9': 15,
+          '10-K': 20,
+          'A': 5,
+        }
+      },
+      SHOP: {
+        WAVE_THRESHOLD: 5,
+        HEAL_COST: 30,
+      },
+      UI: {
+        CARD_DISPLAY_TIME: 1500,
+        COMBO_TEXT_DURATION: 2000,
+        DAMAGE_TEXT_DURATION: 1000,
+      },
+      BALANCE: {
+        STARTING_GOLD: 100,
+        LIVES: 3,
+      }
+    };
+
+    // ============================================
+    // CARDLOGIC.JS
+    // ============================================
+    class Card {
+      static SUITS = ['Hearts', 'Diamonds', 'Clubs', 'Spades'];
+      static RANKS = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'];
+      
+      constructor(suit, rank) {
+        this.suit = suit;
+        this.rank = rank;
+        this.id = `${rank}_${suit}`;
+      }
+
+      getValue() {
+        const rankIndex = Card.RANKS.indexOf(this.rank);
+        if (rankIndex <= 8) return rankIndex + 2;
+        if (this.rank === 'A') return 11;
+        return 10;
+      }
+
+      getRankValue() {
+        const rankIndex = Card.RANKS.indexOf(this.rank);
+        return this.rank === 'A' ? 14 : rankIndex + 2;
+      }
+
+      toString() {
+        return `${this.rank} of ${this.suit}`;
+      }
+    }
+
+    class Deck {
+      constructor() {
+        this.cards = [];
+        this.discardPile = [];
+        this.initializeStandardDeck();
+      }
+
+      initializeStandardDeck() {
+        this.cards = [];
+        for (const suit of Card.SUITS) {
+          for (const rank of Card.RANKS) {
+            this.cards.push(new Card(suit, rank));
+          }
+        }
+        this.shuffle();
+      }
+
+      shuffle() {
+        for (let i = this.cards.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [this.cards[i], this.cards[j]] = [this.cards[j], this.cards[i]];
+        }
+      }
+
+      draw(count = 1) {
+        const drawn = [];
+        
+        for (let i = 0; i < count; i++) {
+          if (this.cards.length === 0) {
+            if (this.discardPile.length === 0) {
+              console.warn('Both deck and discard pile are empty!');
+              break;
+            }
+            this.cards = [...this.discardPile];
+            this.discardPile = [];
+            this.shuffle();
+          }
+          
+          drawn.push(this.cards.pop());
+        }
+        
+        return drawn;
+      }
+
+      discard(cards) {
+        this.discardPile.push(...cards);
+      }
+
+      addCard(suit, rank) {
+        const newCard = new Card(suit, rank);
+        this.cards.push(newCard);
+        this.shuffle();
+      }
+
+      removeCard(cardId) {
+        let index = this.cards.findIndex(card => card.id === cardId);
+        if (index !== -1) {
+          this.cards.splice(index, 1);
+          return true;
+        }
+        
+        index = this.discardPile.findIndex(card => card.id === cardId);
+        if (index !== -1) {
+          this.discardPile.splice(index, 1);
+          return true;
+        }
+        
+        return false;
+      }
+
+      getTotalCards() {
+        return this.cards.length + this.discardPile.length;
+      }
+
+      getAllCards() {
+        return [...this.cards, ...this.discardPile];
+      }
+    }
+
+    // ============================================
+    // POKEREVALUATOR.JS
+    // ============================================
+    class PokerEvaluator {
+      static HANDS = {
+        ROYAL_FLUSH: { name: 'Royal Flush', multiplier: 10.0 },
+        STRAIGHT_FLUSH: { name: 'Straight Flush', multiplier: 8.0 },
+        FOUR_OF_A_KIND: { name: 'Four of a Kind', multiplier: 6.0 },
+        FULL_HOUSE: { name: 'Full House', multiplier: 4.5 },
+        FLUSH: { name: 'Flush', multiplier: 3.5 },
+        STRAIGHT: { name: 'Straight', multiplier: 3.0 },
+        THREE_OF_A_KIND: { name: 'Three of a Kind', multiplier: 2.5 },
+        TWO_PAIR: { name: 'Two Pair', multiplier: 2.0 },
+        PAIR: { name: 'Pair', multiplier: 1.5 },
+        HIGH_CARD: { name: 'High Card', multiplier: 1.0 }
+      };
+
+      static evaluate(cards) {
+        if (!cards || cards.length === 0) {
+          return { hand: 'No Cards', multiplier: 1.0, cards: [] };
+        }
+
+        if (cards.length === 1) {
+          return { ...this.HANDS.HIGH_CARD, cards };
+        }
+
+        if (cards.length <= 5) {
+          return this.evaluateHand(cards);
+        }
+
+        return this.findBestCombination(cards);
+      }
+
+      static evaluateHand(cards) {
+        const isFlush = this.checkFlush(cards);
+        const straight = this.checkStraight(cards);
+        const rankCounts = this.getRankCounts(cards);
+
+        if (isFlush && straight && straight.highCard === 14) {
+          return { ...this.HANDS.ROYAL_FLUSH, cards };
+        }
+
+        if (isFlush && straight) {
+          return { ...this.HANDS.STRAIGHT_FLUSH, cards };
+        }
+
+        if (rankCounts.some(count => count === 4)) {
+          return { ...this.HANDS.FOUR_OF_A_KIND, cards };
+        }
+
+        if (rankCounts.includes(3) && rankCounts.includes(2)) {
+          return { ...this.HANDS.FULL_HOUSE, cards };
+        }
+
+        if (isFlush) {
+          return { ...this.HANDS.FLUSH, cards };
+        }
+
+        if (straight) {
+          return { ...this.HANDS.STRAIGHT, cards };
+        }
+
+        if (rankCounts.includes(3)) {
+          return { ...this.HANDS.THREE_OF_A_KIND, cards };
+        }
+
+        if (rankCounts.filter(count => count === 2).length === 2) {
+          return { ...this.HANDS.TWO_PAIR, cards };
+        }
+
+        if (rankCounts.includes(2)) {
+          return { ...this.HANDS.PAIR, cards };
+        }
+
+        return { ...this.HANDS.HIGH_CARD, cards };
+      }
+
+      static findBestCombination(cards) {
+        let bestHand = { ...this.HANDS.HIGH_CARD, cards: cards.slice(0, 5) };
+        const combinations = this.getCombinations(cards, 5);
+
+        for (const combo of combinations) {
+          const result = this.evaluateHand(combo);
+          if (result.multiplier > bestHand.multiplier) {
+            bestHand = result;
+          }
+        }
+
+        return bestHand;
+      }
+
+      static getCombinations(arr, size) {
+        const result = [];
+        
+        const combine = (start, combo) => {
+          if (combo.length === size) {
+            result.push([...combo]);
+            return;
+          }
+          for (let i = start; i < arr.length; i++) {
+            combo.push(arr[i]);
+            combine(i + 1, combo);
+            combo.pop();
+          }
+        };
+        
+        combine(0, []);
+        return result;
+      }
+
+      static checkFlush(cards) {
+        if (cards.length < 5) return false;
+        const suit = cards[0].suit;
+        return cards.every(card => card.suit === suit);
+      }
+
+      static checkStraight(cards) {
+        if (cards.length < 5) return false;
+        
+        const values = cards.map(c => c.getRankValue()).sort((a, b) => a - b);
+        
+        let isStraight = true;
+        for (let i = 1; i < values.length; i++) {
+          if (values[i] !== values[i - 1] + 1) {
+            isStraight = false;
+            break;
+          }
+        }
+        
+        if (isStraight) {
+          return { highCard: values[values.length - 1] };
+        }
+        
+        if (values.includes(14) && values.includes(2) && values.includes(3) && 
+            values.includes(4) && values.includes(5)) {
+          return { highCard: 5 };
+        }
+        
+        return null;
+      }
+
+      static getRankCounts(cards) {
+        const counts = {};
+        cards.forEach(card => {
+          const rank = card.getRankValue();
+          counts[rank] = (counts[rank] || 0) + 1;
+        });
+        return Object.values(counts).sort((a, b) => b - a);
+      }
+    }
+
+    // ============================================
+    // GAMESTATE.JS
+    // ============================================
+    class GameStateManager {
+      constructor() {
+        if (GameStateManager.instance) {
+          return GameStateManager.instance;
+        }
+        GameStateManager.instance = this;
+        this.reset();
+      }
+
+      reset() {
+        this.gold = Config.BALANCE.STARTING_GOLD;
+        this.totalGoldEarned = 0;
+        this.deck = new Deck();
+        this.upgrades = {
+          drawCount: 0,
+          fireRate: 0,
+          timeJump: 0,
+          cardPacksPurchased: 0,
+          cardsRemoved: 0,
+        };
+        this.currentWave = 1;
+        this.enemiesKilled = 0;
+        this.totalDamageDealt = 0;
+        this.lives = Config.BALANCE.LIVES;
+        this.phase = 'SHOP';
+        this.battleStartWave = 1;
+      }
+
+      addGold(amount) {
+        this.gold += amount;
+        this.totalGoldEarned += amount;
+      }
+
+      spendGold(amount) {
+        if (this.gold >= amount) {
+          this.gold -= amount;
+          return true;
+        }
+        return false;
+      }
+
+      canAfford(cost) {
+        return this.gold >= cost;
+      }
+
+      getDrawCount() {
+        return Config.TURRET.BASE_DRAW_COUNT + this.upgrades.drawCount;
+      }
+
+      getFireRate() {
+        const reduction = this.upgrades.fireRate * Config.TURRET.FIRE_RATE_DECREASE;
+        return Math.max(Config.TURRET.MIN_FIRE_RATE, Config.TURRET.BASE_FIRE_RATE - reduction);
+      }
+
+      getDrawUpgradeCost() {
+        return Math.floor(Config.TURRET.DRAW_UPGRADE_COST * Math.pow(Config.TURRET.DRAW_COST_SCALING, this.upgrades.drawCount));
+      }
+
+      upgradeDrawCount() {
+        if (this.upgrades.drawCount >= Config.TURRET.MAX_DRAW_COUNT - Config.TURRET.BASE_DRAW_COUNT) {
+          return { success: false, reason: 'MAX_LEVEL' };
+        }
+        const cost = this.getDrawUpgradeCost();
+        if (this.spendGold(cost)) {
+          this.upgrades.drawCount++;
+          return { success: true, newLevel: this.upgrades.drawCount };
+        }
+        return { success: false, reason: 'INSUFFICIENT_GOLD' };
+      }
+
+      getFireRateUpgradeCost() {
+        return Config.TURRET.FIRE_RATE_UPGRADE_COST * (this.upgrades.fireRate + 1);
+      }
+
+      upgradeFireRate() {
+        if (this.getFireRate() <= Config.TURRET.MIN_FIRE_RATE) {
+          return { success: false, reason: 'MAX_LEVEL' };
+        }
+        const cost = this.getFireRateUpgradeCost();
+        if (this.spendGold(cost)) {
+          this.upgrades.fireRate++;
+          return { success: true, newLevel: this.upgrades.fireRate };
+        }
+        return { success: false, reason: 'INSUFFICIENT_GOLD' };
+      }
+
+      getTimeJumpCost() {
+        return Math.floor(Config.WAVE.TIME_JUMP_COST * Math.pow(1.5, this.upgrades.timeJump));
+      }
+
+      upgradeTimeJump() {
+        if (this.upgrades.timeJump >= Config.WAVE.MAX_TIME_JUMP_LEVEL) {
+          return { success: false, reason: 'MAX_LEVEL' };
+        }
+        const cost = this.getTimeJumpCost();
+        if (this.spendGold(cost)) {
+          this.upgrades.timeJump++;
+          return { success: true, newLevel: this.upgrades.timeJump };
+        }
+        return { success: false, reason: 'INSUFFICIENT_GOLD' };
+      }
+
+      getCardPackCost() {
+        return Math.floor(Config.DECK.CARD_PACK_COST * Math.pow(Config.DECK.CARD_PACK_SCALING, this.upgrades.cardPacksPurchased));
+      }
+
+      buyCardPack() {
+        const cost = this.getCardPackCost();
+        if (!this.spendGold(cost)) {
+          return { success: false, reason: 'INSUFFICIENT_GOLD' };
+        }
+
+        const addedCards = [];
+        for (let i = 0; i < Config.DECK.CARD_PACK_COUNT; i++) {
+          const card = this.generateRandomCard();
+          this.deck.addCard(card.suit, card.rank);
+          addedCards.push(card);
+        }
+
+        this.upgrades.cardPacksPurchased++;
+        return { success: true, cards: addedCards };
+      }
+
+      generateRandomCard() {
+        const weights = Config.DECK.PACK_WEIGHTS;
+        const totalWeight = Object.values(weights).reduce((a, b) => a + b, 0);
+        let random = Math.random() * totalWeight;
+
+        let rankRange;
+        for (const [range, weight] of Object.entries(weights)) {
+          random -= weight;
+          if (random <= 0) {
+            rankRange = range;
+            break;
+          }
+        }
+
+        let rank;
+        if (rankRange === 'A') {
+          rank = 'A';
+        } else {
+          const [min, max] = rankRange.split('-');
+          const ranks = ['2','3','4','5','6','7','8','9','10','J','Q','K'];
+          const minIdx = ranks.indexOf(min);
+          const maxIdx = max === 'K' ? ranks.length - 1 : ranks.indexOf(max);
+          rank = ranks[minIdx + Math.floor(Math.random() * (maxIdx - minIdx + 1))];
+        }
+
+        const suit = ['Hearts', 'Diamonds', 'Clubs', 'Spades'][Math.floor(Math.random() * 4)];
+        return { suit, rank };
+      }
+
+      getThinDeckCost() {
+        return Math.floor(Config.DECK.THIN_DECK_COST * Math.pow(Config.DECK.THIN_DECK_SCALING, this.upgrades.cardsRemoved));
+      }
+
+      thinDeck(cardId) {
+        if (this.deck.getTotalCards() <= Config.DECK.MIN_DECK_SIZE) {
+          return { success: false, reason: 'MIN_DECK_SIZE' };
+        }
+        const cost = this.getThinDeckCost();
+        if (!this.spendGold(cost)) {
+          return { success: false, reason: 'INSUFFICIENT_GOLD' };
+        }
+        if (this.deck.removeCard(cardId)) {
+          this.upgrades.cardsRemoved++;
+          return { success: true };
+        }
+        return { success: false, reason: 'CARD_NOT_FOUND' };
+      }
+
+      getEnemyHP(wave) {
+        const effectiveWave = wave + (this.upgrades.timeJump * Config.WAVE.TIME_JUMP_WAVES);
+        return Math.floor(Config.ENEMY.BASE_HP * Math.pow(Config.ENEMY.HP_GROWTH_RATE, effectiveWave - 1) + Config.ENEMY.HP_GROWTH_FLAT * (effectiveWave - 1));
+      }
+
+      getEnemyGold(wave) {
+        const effectiveWave = wave + (this.upgrades.timeJump * Config.WAVE.TIME_JUMP_WAVES);
+        return Math.floor(Config.ENEMY.BASE_GOLD_DROP * Math.pow(Config.ENEMY.GOLD_GROWTH_RATE, effectiveWave - 1));
+      }
+
+      getEnemyCount(wave) {
+        return Config.WAVE.ENEMIES_PER_WAVE + Config.WAVE.ENEMIES_GROWTH * (wave - 1);
+      }
+
+      getEnemySpeed(wave) {
+        return Config.ENEMY.MOVE_SPEED + Config.ENEMY.SPEED_INCREASE * (wave - 1);
+      }
+
+      startBattle() {
+        this.phase = 'BATTLE';
+        this.battleStartWave = this.currentWave;
+      }
+
+      endBattle() {
+        this.phase = 'SHOP';
+      }
+
+      shouldEnterShop() {
+        return this.currentWave % Config.SHOP.WAVE_THRESHOLD === 0;
+      }
+
+      recordKill(goldAwarded) {
+        this.enemiesKilled++;
+        this.addGold(goldAwarded);
+      }
+
+      recordDamage(amount) {
+        this.totalDamageDealt += amount;
+      }
+
+      getStats() {
+        return {
+          gold: this.gold,
+          totalGoldEarned: this.totalGoldEarned,
+          currentWave: this.currentWave,
+          enemiesKilled: this.enemiesKilled,
+          totalDamageDealt: this.totalDamageDealt,
+          deckSize: this.deck.getTotalCards(),
+          drawCount: this.getDrawCount(),
+          fireRate: this.getFireRate(),
+        };
+      }
+    }
+
+    const GameState = new GameStateManager();
+
+    // ============================================
+    // SAVESYSTEM.JS
+    // ============================================
+    class SaveSystem {
+      static SAVE_KEY = 'cardRogueliteSave';
+      static STATS_KEY = 'cardRogueliteStats';
+
+      static saveGame() {
+        try {
+          const saveData = {
+            gold: GameState.gold,
+            totalGoldEarned: GameState.totalGoldEarned,
+            currentWave: GameState.currentWave,
+            enemiesKilled: GameState.enemiesKilled,
+            totalDamageDealt: GameState.totalDamageDealt,
+            upgrades: GameState.upgrades,
+            phase: GameState.phase,
+            deck: {
+              cards: GameState.deck.cards.map(c => ({ suit: c.suit, rank: c.rank })),
+              discardPile: GameState.deck.discardPile.map(c => ({ suit: c.suit, rank: c.rank }))
+            },
+            timestamp: Date.now()
+          };
+          
+          localStorage.setItem(this.SAVE_KEY, JSON.stringify(saveData));
+          return true;
+        } catch (e) {
+          console.error('Failed to save game:', e);
+          return false;
+        }
+      }
+
+      static loadGame() {
+        try {
+          const saveData = localStorage.getItem(this.SAVE_KEY);
+          if (!saveData) return false;
+          
+          const data = JSON.parse(saveData);
+          
+          GameState.gold = data.gold;
+          GameState.totalGoldEarned = data.totalGoldEarned;
+          GameState.currentWave = data.currentWave;
+          GameState.enemiesKilled = data.enemiesKilled;
+          GameState.totalDamageDealt = data.totalDamageDealt;
+          GameState.upgrades = data.upgrades;
+          GameState.phase = data.phase;
+          
+          GameState.deck.cards = data.deck.cards.map(c => new Card(c.suit, c.rank));
+          GameState.deck.discardPile = data.deck.discardPile.map(c => new Card(c.suit, c.rank));
+          
+          return true;
+        } catch (e) {
+          console.error('Failed to load game:', e);
+          return false;
+        }
+      }
+
+      static saveStats() {
+        try {
+          const stats = {
+            wave: GameState.currentWave,
+            kills: GameState.enemiesKilled,
+            gold: GameState.totalGoldEarned,
+            damage: GameState.totalDamageDealt,
+            timestamp: Date.now()
+          };
+          
+          localStorage.setItem(this.STATS_KEY, JSON.stringify(stats));
+          return true;
+        } catch (e) {
+          console.error('Failed to save stats:', e);
+          return false;
+        }
+      }
+
+      static deleteSave() {
+        localStorage.removeItem(this.SAVE_KEY);
+      }
+    }
+
+    window.SaveSystem = SaveSystem;
+
+    // ============================================
+    // ENTITIES (for Battle Scene)
+    // ============================================
+    class Turret extends Phaser.GameObjects.Container {
+      constructor(scene, x, y) {
+        super(scene, x, y);
+        this.scene = scene;
+        this.fireTimer = 0;
+        this.target = null;
+        this.createVisuals();
+        scene.add.existing(this);
+      }
+
+      createVisuals() {
+        const base = this.scene.add.graphics();
+        base.fillStyle(0x4a90e2, 1);
+        base.fillTriangle(-20, 15, 20, 15, 0, -25);
+        base.lineStyle(2, 0x2c5aa0, 1);
+        base.strokeTriangle(-20, 15, 20, 15, 0, -25);
+        this.add(base);
+        
+        const barrel = this.scene.add.graphics();
+        barrel.fillStyle(0x5c6bc0, 1);
+        barrel.fillRect(-4, -30, 8, 15);
+        barrel.lineStyle(2, 0x3949ab, 1);
+        barrel.strokeRect(-4, -30, 8, 15);
+        this.add(barrel);
+        
+        this.barrel = barrel;
+      }
+
+      update(delta, enemies, gameState) {
+        this.fireTimer += delta;
+        
+        const fireRate = gameState.getFireRate();
+        
+        if (this.fireTimer >= fireRate) {
+          this.target = this.findNearestEnemy(enemies);
+          
+          if (this.target) {
+            this.fire(gameState);
+            this.fireTimer = 0;
+          }
+        }
+        
+        if (this.target && this.target.active) {
+          const angle = Phaser.Math.Angle.Between(this.x, this.y, this.target.x, this.target.y);
+          this.barrel.rotation = angle + Math.PI / 2;
+        }
+      }
+
+      findNearestEnemy(enemies) {
+        let nearest = null;
+        let minDist = Infinity;
+        
+        enemies.forEach(enemy => {
+          if (!enemy.active) return;
+          const dist = Phaser.Math.Distance.Between(this.x, this.y, enemy.x, enemy.y);
+          if (dist < minDist) {
+            minDist = dist;
+            nearest = enemy;
+          }
+        });
+        
+        return nearest;
+      }
+
+      fire(gameState) {
+        const drawCount = gameState.getDrawCount();
+        const cards = gameState.deck.draw(drawCount);
+        
+        const baseSum = cards.reduce((sum, card) => sum + card.getValue(), 0);
+        const pokerResult = PokerEvaluator.evaluate(cards);
+        const totalDamage = Math.floor(baseSum * pokerResult.multiplier);
+        
+        gameState.deck.discard(cards);
+        
+        new Projectile(this.scene, this.x, this.y, this.target, totalDamage, cards, pokerResult);
+        
+        this.scene.tweens.add({
+          targets: this,
+          scaleX: 0.9,
+          scaleY: 0.9,
+          duration: 100,
+          yoyo: true,
+        });
+      }
+    }
+
+    class Enemy extends Phaser.GameObjects.Container {
+      constructor(scene, x, y, hp, goldDrop, speed) {
+        super(scene, x, y);
+        this.scene = scene;
+        this.maxHP = hp;
+        this.currentHP = hp;
+        this.goldDrop = goldDrop;
+        this.speed = speed;
+        this.createVisuals();
+        scene.add.existing(this);
+      }
+
+      createVisuals() {
+        const body = this.scene.add.graphics();
+        body.fillStyle(0xe74c3c, 1);
+        body.fillCircle(0, 0, 15);
+        body.lineStyle(2, 0xc0392b, 1);
+        body.strokeCircle(0, 0, 15);
+        this.add(body);
+        
+        const hpBg = this.scene.add.graphics();
+        hpBg.fillStyle(0x000000, 0.5);
+        hpBg.fillRect(-20, -25, 40, 6);
+        this.add(hpBg);
+        
+        this.hpBar = this.scene.add.graphics();
+        this.add(this.hpBar);
+        this.updateHPBar();
+      }
+
+      updateHPBar() {
+        this.hpBar.clear();
+        const hpPercent = this.currentHP / this.maxHP;
+        const barWidth = 40 * hpPercent;
+        
+        let color = 0x2ecc71;
+        if (hpPercent < 0.3) color = 0xe74c3c;
+        else if (hpPercent < 0.6) color = 0xf39c12;
+        
+        this.hpBar.fillStyle(color, 1);
+        this.hpBar.fillRect(-20, -25, barWidth, 6);
+      }
+
+      takeDamage(amount) {
+        this.currentHP -= amount;
+        this.updateHPBar();
+        
+        this.scene.tweens.add({
+          targets: this.list[0],
+          alpha: 0.3,
+          duration: 100,
+          yoyo: true,
+        });
+        
+        return this.currentHP <= 0;
+      }
+
+      update(delta) {
+        this.y += this.speed * (delta / 1000);
+        
+        if (this.y > this.scene.scale.height + 50) {
+          this.destroy();
+          return false;
+        }
+        
+        return true;
+      }
+    }
+
+    class Projectile extends Phaser.GameObjects.Container {
+      constructor(scene, x, y, target, damage, cards, pokerResult) {
+        super(scene, x, y);
+        this.scene = scene;
+        this.target = target;
+        this.damage = damage;
+        this.cards = cards;
+        this.pokerResult = pokerResult;
+        this.speed = 400;
+        this.createVisuals();
+        scene.add.existing(this);
+        this.launch();
+      }
+
+      createVisuals() {
+        const gfx = this.scene.add.graphics();
+        gfx.fillStyle(0xf1c40f, 1);
+        gfx.fillCircle(0, 0, 6);
+        gfx.lineStyle(2, 0xf39c12, 1);
+        gfx.strokeCircle(0, 0, 6);
+        this.add(gfx);
+      }
+
+      launch() {
+        if (!this.target || !this.target.active) {
+          this.destroy();
+          return;
+        }
+        
+        const distance = Phaser.Math.Distance.Between(this.x, this.y, this.target.x, this.target.y);
+        const duration = (distance / this.speed) * 1000;
+        
+        this.scene.tweens.add({
+          targets: this,
+          x: this.target.x,
+          y: this.target.y,
+          duration: duration,
+          onComplete: () => this.onHit(),
+        });
+      }
+
+      onHit() {
+        if (!this.target || !this.target.active) {
+          this.destroy();
+          return;
+        }
+        
+        const killed = this.target.takeDamage(this.damage);
+        
+        this.scene.showDamageText(this.target.x, this.target.y, this.damage, this.pokerResult.hand);
+        this.scene.showCardsDrawn(this.cards);
+        
+        if (killed) {
+          this.scene.onEnemyKilled(this.target);
+        }
+        
+        this.destroy();
+      }
+    }
+
+    class CardDisplay extends Phaser.GameObjects.Container {
+      constructor(scene, x, y) {
+        super(scene, x, y);
+        this.scene = scene;
+        scene.add.existing(this);
+      }
+
+      showCards(cards) {
+        this.clear();
+        
+        const cardWidth = 40;
+        const cardHeight = 60;
+        const spacing = 10;
+        const totalWidth = cards.length * (cardWidth + spacing) - spacing;
+        const startX = -totalWidth / 2;
+        
+        cards.forEach((card, i) => {
+          const cardX = startX + i * (cardWidth + spacing);
+          
+          const bg = this.scene.add.graphics();
+          bg.fillStyle(0xffffff, 1);
+          bg.fillRoundedRect(cardX, -cardHeight / 2, cardWidth, cardHeight, 4);
+          bg.lineStyle(2, 0x000000, 1);
+          bg.strokeRoundedRect(cardX, -cardHeight / 2, cardWidth, cardHeight, 4);
+          this.add(bg);
+          
+          const suitColor = (card.suit === 'Hearts' || card.suit === 'Diamonds') ? 0xff0000 : 0x000000;
+          
+          const suitSymbols = {
+            'Hearts': '♥',
+            'Diamonds': '♦',
+            'Clubs': '♣',
+            'Spades': '♠'
+          };
+          
+          const rankText = this.scene.add.text(cardX + cardWidth / 2, -cardHeight / 2 + 15, card.rank, { 
+            fontSize: '14px', 
+            fontFamily: 'Arial',
+            color: `#${suitColor.toString(16).padStart(6, '0')}`,
+            fontStyle: 'bold'
+          }).setOrigin(0.5);
+          this.add(rankText);
+          
+          const suitText = this.scene.add.text(cardX + cardWidth / 2, cardHeight / 2 - 15, suitSymbols[card.suit], { 
+            fontSize: '18px',
+            fontFamily: 'Arial',
+            color: `#${suitColor.toString(16).padStart(6, '0')}`
+          }).setOrigin(0.5);
+          this.add(suitText);
+        });
+        
+        this.scene.time.delayedCall(1500, () => {
+          this.scene.tweens.add({
+            targets: this,
+            alpha: 0,
+            duration: 300,
+            onComplete: () => this.clear()
+          });
+        });
+        
+        this.alpha = 1;
+      }
+
+      clear() {
+        this.removeAll(true);
+      }
+    }
+
+    // ============================================
+    // BATTLE SCENE
+    // ============================================
+    class BattleScene extends Phaser.Scene {
+      constructor() {
+        super({ key: 'BattleScene' });
+      }
+
+      create() {
+        this.cameras.main.setBackgroundColor(0x1a1a2e);
+        
+        GameState.startBattle();
+        this.enemies = [];
+        this.waveEnemiesSpawned = 0;
+        this.waveEnemiesTotal = GameState.getEnemyCount(GameState.currentWave);
+        this.spawnTimer = 0;
+        
+        this.turret = new Turret(this, this.scale.width / 2, this.scale.height - 80);
+        this.cardDisplay = new CardDisplay(this, this.scale.width / 2, this.scale.height - 150);
+        
+        this.createUI();
+        
+        this.time.addEvent({
+          delay: 30000,
+          callback: () => SaveSystem.saveGame(),
+          loop: true
+        });
+      }
+
+      createUI() {
+        const topBar = this.add.graphics();
+        topBar.fillStyle(0x000000, 0.7);
+        topBar.fillRect(0, 0, this.scale.width, 60);
+        
+        this.goldText = this.add.text(20, 15, '', {
+          fontSize: '20px',
+          fontFamily: 'Arial',
+          color: '#f1c40f',
+          fontStyle: 'bold'
+        });
+        
+        this.waveText = this.add.text(this.scale.width / 2, 15, '', {
+          fontSize: '20px',
+          fontFamily: 'Arial',
+          color: '#ecf0f1',
+          fontStyle: 'bold'
+        }).setOrigin(0.5, 0);
+        
+        this.enemiesText = this.add.text(this.scale.width - 20, 15, '', {
+          fontSize: '18px',
+          fontFamily: 'Arial',
+          color: '#e74c3c'
+        }).setOrigin(1, 0);
+        
+        this.deckText = this.add.text(20, 45, '', {
+          fontSize: '14px',
+          fontFamily: 'Arial',
+          color: '#95a5a6'
+        });
+        
+        this.updateUI();
+      }
+
+      updateUI() {
+        this.goldText.setText(`💰 ${GameState.gold}G`);
+        this.waveText.setText(`WAVE ${GameState.currentWave}`);
+        this.enemiesText.setText(`Enemies: ${this.enemies.length}/${this.waveEnemiesTotal}`);
+        this.deckText.setText(`Deck: ${GameState.deck.cards.length} | Discard: ${GameState.deck.discardPile.length} | Draw: ${GameState.getDrawCount()}`);
+      }
+
+      update(time, delta) {
+        if (this.waveEnemiesSpawned < this.waveEnemiesTotal) {
+          this.spawnTimer += delta;
+          
+          if (this.spawnTimer >= Config.ENEMY.SPAWN_INTERVAL) {
+            this.spawnEnemy();
+            this.spawnTimer = 0;
+          }
+        }
+        
+        this.turret.update(delta, this.enemies, GameState);
+        
+        this.enemies = this.enemies.filter(enemy => {
+          const alive = enemy.update(delta);
+          if (!alive) {
+            enemy.destroy();
+          }
+          return alive;
+        });
+        
+        if (this.waveEnemiesSpawned >= this.waveEnemiesTotal && this.enemies.length === 0) {
+          this.onWaveComplete();
+        }
+        
+        this.updateUI();
+      }
+
+      spawnEnemy() {
+        const x = Phaser.Math.Between(50, this.scale.width - 50);
+        const y = -30;
+        
+        const hp = GameState.getEnemyHP(GameState.currentWave);
+        const gold = GameState.getEnemyGold(GameState.currentWave);
+        const speed = GameState.getEnemySpeed(GameState.currentWave);
+        
+        const enemy = new Enemy(this, x, y, hp, gold, speed);
+        this.enemies.push(enemy);
+        this.waveEnemiesSpawned++;
+      }
+
+      showCardsDrawn(cards) {
+        this.cardDisplay.showCards(cards);
+      }
+
+      showDamageText(x, y, damage, handName) {
+        const damageText = this.add.text(x, y - 30, damage.toString(), {
+          fontSize: '24px',
+          fontFamily: 'Arial',
+          color: '#ffffff',
+          fontStyle: 'bold',
+          stroke: '#000000',
+          strokeThickness: 4
+        }).setOrigin(0.5);
+        
+        this.tweens.add({
+          targets: damageText,
+          y: y - 60,
+          alpha: 0,
+          duration: 1000,
+          onComplete: () => damageText.destroy()
+        });
+        
+        if (handName !== 'High Card') {
+          const handText = this.add.text(x, y - 10, handName, {
+            fontSize: '16px',
+            fontFamily: 'Arial',
+            color: '#f39c12',
+            fontStyle: 'bold',
+            stroke: '#000000',
+            strokeThickness: 3
+          }).setOrigin(0.5);
+          
+          this.tweens.add({
+            targets: handText,
+            y: y - 40,
+            alpha: 0,
+            duration: 2000,
+            onComplete: () => handText.destroy()
+          });
+        }
+        
+        GameState.recordDamage(damage);
+      }
+
+      onEnemyKilled(enemy) {
+        GameState.recordKill(enemy.goldDrop);
+        
+        const explosion = this.add.graphics();
+        explosion.fillStyle(0xf39c12, 0.8);
+        explosion.fillCircle(enemy.x, enemy.y, 20);
+        
+        this.tweens.add({
+          targets: explosion,
+          alpha: 0,
+          scaleX: 2,
+          scaleY: 2,
+          duration: 300,
+          onComplete: () => explosion.destroy()
+        });
+        
+        enemy.destroy();
+      }
+
+      onWaveComplete() {
+        GameState.currentWave++;
+        
+        if (GameState.shouldEnterShop()) {
+          this.transitionToShop();
+        } else {
+          this.startNextWave();
+        }
+      }
+
+      startNextWave() {
+        this.waveEnemiesSpawned = 0;
+        this.waveEnemiesTotal = GameState.getEnemyCount(GameState.currentWave);
+        this.spawnTimer = 0;
+        
+        const waveMsg = this.add.text(this.scale.width / 2, this.scale.height / 2, `WAVE ${GameState.currentWave}`, {
+          fontSize: '48px',
+          fontFamily: 'Arial',
+          color: '#ecf0f1',
+          fontStyle: 'bold',
+          stroke: '#000000',
+          strokeThickness: 6
+        }).setOrigin(0.5);
+        
+        this.tweens.add({
+          targets: waveMsg,
+          alpha: 0,
+          scaleX: 1.5,
+          scaleY: 1.5,
+          duration: 1500,
+          onComplete: () => waveMsg.destroy()
+        });
+      }
+
+      transitionToShop() {
+        const overlay = this.add.graphics();
+        overlay.fillStyle(0x000000, 0);
+        overlay.fillRect(0, 0, this.scale.width, this.scale.height);
+        
+        this.tweens.add({
+          targets: overlay,
+          alpha: 1,
+          duration: 500,
+          onComplete: () => {
+            GameState.endBattle();
+            this.scene.start('ShopScene');
+          }
+        });
+      }
+    }
+
+    // ============================================
+    // SHOP SCENE
+    // ============================================
+    class ShopScene extends Phaser.Scene {
+      constructor() {
+        super({ key: 'ShopScene' });
+      }
+
+      create() {
+        this.cameras.main.setBackgroundColor(0x2c3e50);
+        
+        this.createHeader();
+        this.createUpgradeSection();
+        this.createDeckSection();
+        this.createFooter();
+      }
+
+      createHeader() {
+        this.add.text(this.scale.width / 2, 30, '⚔️ ARMORY ⚔️', {
+          fontSize: '36px',
+          fontFamily: 'Arial',
+          color: '#ecf0f1',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        this.goldText = this.add.text(this.scale.width / 2, 70, '', {
+          fontSize: '24px',
+          fontFamily: 'Arial',
+          color: '#f1c40f',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        this.statsText = this.add.text(this.scale.width / 2, 100, '', {
+          fontSize: '14px',
+          fontFamily: 'Arial',
+          color: '#95a5a6'
+        }).setOrigin(0.5);
+        
+        this.updateHeader();
+      }
+
+      updateHeader() {
+        this.goldText.setText(`💰 ${GameState.gold} GOLD`);
+        this.statsText.setText(`Wave ${GameState.currentWave} | Kills: ${GameState.enemiesKilled} | Total Damage: ${GameState.totalDamageDealt}`);
+      }
+
+      createUpgradeSection() {
+        const startY = 140;
+        const buttonHeight = 70;
+        const spacing = 10;
+        
+        this.add.text(this.scale.width / 2, startY, 'UPGRADES', {
+          fontSize: '20px',
+          fontFamily: 'Arial',
+          color: '#3498db',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        this.upgradeButtons = [];
+        
+        this.createUpgradeButton(
+          startY + 30,
+          '🎴 CARD DRAW',
+          () => `Draw ${GameState.getDrawCount()} → ${GameState.getDrawCount() + 1} cards per shot`,
+          () => GameState.getDrawUpgradeCost(),
+          () => this.purchaseDrawUpgrade(),
+          () => GameState.getDrawCount() >= Config.TURRET.MAX_DRAW_COUNT
+        );
+        
+        this.createUpgradeButton(
+          startY + 30 + (buttonHeight + spacing) * 1,
+          '⚡ RAPID FIRE',
+          () => `Fire rate: ${(GameState.getFireRate() / 1000).toFixed(1)}s → ${((GameState.getFireRate() - Config.TURRET.FIRE_RATE_DECREASE) / 1000).toFixed(1)}s`,
+          () => GameState.getFireRateUpgradeCost(),
+          () => this.purchaseFireRateUpgrade(),
+          () => GameState.getFireRate() <= Config.TURRET.MIN_FIRE_RATE
+        );
+        
+        this.createUpgradeButton(
+          startY + 30 + (buttonHeight + spacing) * 2,
+          '📦 CARD PACK',
+          () => `Add ${Config.DECK.CARD_PACK_COUNT} random cards to your deck`,
+          () => GameState.getCardPackCost(),
+          () => this.purchaseCardPack(),
+          () => false
+        );
+        
+        this.createUpgradeButton(
+          startY + 30 + (buttonHeight + spacing) * 3,
+          '⏰ TIME JUMP',
+          () => `Start at Wave +${(GameState.upgrades.timeJump + 1) * Config.WAVE.TIME_JUMP_WAVES} difficulty`,
+          () => GameState.getTimeJumpCost(),
+          () => this.purchaseTimeJump(),
+          () => GameState.upgrades.timeJump >= Config.WAVE.MAX_TIME_JUMP_LEVEL
+        );
+      }
+
+      createUpgradeButton(y, title, descFn, costFn, onClickFn, maxedFn) {
+        const buttonWidth = 500;
+        const buttonHeight = 65;
+        const x = this.scale.width / 2;
+        
+        const container = this.add.container(x, y);
+        
+        const bg = this.add.graphics();
+        const isMaxed = maxedFn();
+        const bgColor = isMaxed ? 0x7f8c8d : 0x34495e;
+        bg.fillStyle(bgColor, 1);
+        bg.fillRoundedRect(-buttonWidth / 2, 0, buttonWidth, buttonHeight, 8);
+        bg.lineStyle(2, isMaxed ? 0x95a5a6 : 0x2c3e50, 1);
+        bg.strokeRoundedRect(-buttonWidth / 2, 0, buttonWidth, buttonHeight, 8);
+        container.add(bg);
+        
+        const titleText = this.add.text(0, 12, title, {
+          fontSize: '18px',
+          fontFamily: 'Arial',
+          color: isMaxed ? '#95a5a6' : '#ecf0f1',
+          fontStyle: 'bold'
+        }).setOrigin(0.5, 0);
+        container.add(titleText);
+        
+        const descText = this.add.text(0, 35, descFn(), {
+          fontSize: '12px',
+          fontFamily: 'Arial',
+          color: '#bdc3c7'
+        }).setOrigin(0.5, 0);
+        container.add(descText);
+        
+        const cost = costFn();
+        const canAfford = GameState.canAfford(cost);
+        const statusColor = isMaxed ? '#95a5a6' : (canAfford ? '#2ecc71' : '#e74c3c');
+        const statusText = isMaxed ? 'MAX LEVEL' : `${cost}G`;
+        
+        const costText = this.add.text(buttonWidth / 2 - 15, buttonHeight / 2, statusText, {
+          fontSize: '16px',
+          fontFamily: 'Arial',
+          color: statusColor,
+          fontStyle: 'bold'
+        }).setOrigin(1, 0.5);
+        container.add(costText);
+        
+        if (!isMaxed) {
+          bg.setInteractive(
+            new Phaser.Geom.Rectangle(-buttonWidth / 2, 0, buttonWidth, buttonHeight),
+            Phaser.Geom.Rectangle.Contains
+          );
+          
+          bg.on('pointerover', () => {
+            bg.clear();
+            bg.fillStyle(0x2c3e50, 1);
+            bg.fillRoundedRect(-buttonWidth / 2, 0, buttonWidth, buttonHeight, 8);
+            bg.lineStyle(3, 0x3498db, 1);
+            bg.strokeRoundedRect(-buttonWidth / 2, 0, buttonWidth, buttonHeight, 8);
+          });
+          
+          bg.on('pointerout', () => {
+            bg.clear();
+            bg.fillStyle(0x34495e, 1);
+            bg.fillRoundedRect(-buttonWidth / 2, 0, buttonWidth, buttonHeight, 8);
+            bg.lineStyle(2, 0x2c3e50, 1);
+            bg.strokeRoundedRect(-buttonWidth / 2, 0, buttonWidth, buttonHeight, 8);
+          });
+          
+          bg.on('pointerdown', () => {
+            if (GameState.canAfford(costFn())) {
+              onClickFn();
+              this.refreshShop();
+            } else {
+              this.showError('Not enough gold!');
+            }
+          });
+        }
+        
+        this.upgradeButtons.push({ container, descFn, costFn, maxedFn, descText, costText });
+      }
+
+      createDeckSection() {
+        const y = 530;
+        
+        this.add.text(this.scale.width / 2, y, 'DECK MANAGEMENT', {
+          fontSize: '20px',
+          fontFamily: 'Arial',
+          color: '#e74c3c',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        this.deckInfoText = this.add.text(this.scale.width / 2, y + 30, '', {
+          fontSize: '14px',
+          fontFamily: 'Arial',
+          color: '#ecf0f1'
+        }).setOrigin(0.5);
+        
+        this.createActionButton(this.scale.width / 2, y + 60, '🗑️ THIN DECK', () => this.openDeckManager(), 200, 40);
+        
+        this.updateDeckInfo();
+      }
+
+      updateDeckInfo() {
+        const totalCards = GameState.deck.getTotalCards();
+        const cost = GameState.getThinDeckCost();
+        const minSize = Config.DECK.MIN_DECK_SIZE;
+        
+        this.deckInfoText.setText(`Total Cards: ${totalCards} | Remove cost: ${cost}G | Min: ${minSize}`);
+      }
+
+      createFooter() {
+        this.createActionButton(this.scale.width / 2, this.scale.height - 40, '⚔️ RETURN TO BATTLE ⚔️', () => this.returnToBattle(), 300, 50);
+      }
+
+      createActionButton(x, y, text, onClick, width, height) {
+        const bg = this.add.graphics();
+        bg.fillStyle(0x27ae60, 1);
+        bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 8);
+        bg.lineStyle(3, 0x229954, 1);
+        bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 8);
+        
+        const btnText = this.add.text(x, y, text, {
+          fontSize: '18px',
+          fontFamily: 'Arial',
+          color: '#ffffff',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        bg.setInteractive(
+          new Phaser.Geom.Rectangle(x - width / 2, y - height / 2, width, height),
+          Phaser.Geom.Rectangle.Contains
+        );
+        
+        bg.on('pointerover', () => {
+          bg.clear();
+          bg.fillStyle(0x2ecc71, 1);
+          bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 8);
+          bg.lineStyle(3, 0x27ae60, 1);
+          bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 8);
+        });
+        
+        bg.on('pointerout', () => {
+          bg.clear();
+          bg.fillStyle(0x27ae60, 1);
+          bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 8);
+          bg.lineStyle(3, 0x229954, 1);
+          bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 8);
+        });
+        
+        bg.on('pointerdown', onClick);
+        
+        return { bg, text: btnText };
+      }
+
+      purchaseDrawUpgrade() {
+        const result = GameState.upgradeDrawCount();
+        if (result.success) {
+          this.showSuccess(`Draw count increased to ${GameState.getDrawCount()}!`);
+        }
+      }
+
+      purchaseFireRateUpgrade() {
+        const result = GameState.upgradeFireRate();
+        if (result.success) {
+          this.showSuccess(`Fire rate improved to ${(GameState.getFireRate() / 1000).toFixed(1)}s!`);
+        }
+      }
+
+      purchaseCardPack() {
+        const result = GameState.buyCardPack();
+        if (result.success) {
+          const cardNames = result.cards.map(c => `${c.rank}${c.suit[0]}`).join(', ');
+          this.showSuccess(`Added: ${cardNames}`);
+        }
+      }
+
+      purchaseTimeJump() {
+        const result = GameState.upgradeTimeJump();
+        if (result.success) {
+          const wavesAhead = GameState.upgrades.timeJump * Config.WAVE.TIME_JUMP_WAVES;
+          this.showSuccess(`Time Jump: +${wavesAhead} wave difficulty!`);
+        }
+      }
+
+      openDeckManager() {
+        if (GameState.deck.getTotalCards() <= Config.DECK.MIN_DECK_SIZE) {
+          this.showError('Deck already at minimum size!');
+          return;
+        }
+        
+        this.scene.launch('DeckManagerScene');
+        this.scene.pause();
+      }
+
+      showSuccess(message) {
+        this.showMessage(message, 0x2ecc71);
+      }
+
+      showError(message) {
+        this.showMessage(message, 0xe74c3c);
+      }
+
+      showMessage(message, color) {
+        const msg = this.add.text(this.scale.width / 2, 120, message, {
+          fontSize: '16px',
+          fontFamily: 'Arial',
+          color: '#ffffff',
+          backgroundColor: `#${color.toString(16).padStart(6, '0')}`,
+          padding: { x: 15, y: 10 },
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        this.tweens.add({
+          targets: msg,
+          alpha: 0,
+          y: 100,
+          duration: 2000,
+          onComplete: () => msg.destroy()
+        });
+      }
+
+      refreshShop() {
+        this.updateHeader();
+        this.updateDeckInfo();
+        
+        this.upgradeButtons.forEach(btn => {
+          btn.descText.setText(btn.descFn());
+          
+          const cost = btn.costFn();
+          const isMaxed = btn.maxedFn();
+          const canAfford = GameState.canAfford(cost);
+          const statusColor = isMaxed ? '#95a5a6' : (canAfford ? '#2ecc71' : '#e74c3c');
+          const statusText = isMaxed ? 'MAX LEVEL' : `${cost}G`;
+          
+          btn.costText.setText(statusText);
+          btn.costText.setColor(statusColor);
+        });
+      }
+
+      returnToBattle() {
+        SaveSystem.saveGame();
+        
+        const overlay = this.add.graphics();
+        overlay.fillStyle(0x000000, 0);
+        overlay.fillRect(0, 0, this.scale.width, this.scale.height);
+        
+        this.tweens.add({
+          targets: overlay,
+          alpha: 1,
+          duration: 500,
+          onComplete: () => {
+            this.scene.start('BattleScene');
+          }
+        });
+      }
+    }
+
+    // ============================================
+    // DECK MANAGER SCENE
+    // ============================================
+    class DeckManagerScene extends Phaser.Scene {
+      constructor() {
+        super({ key: 'DeckManagerScene' });
+      }
+
+      create() {
+        const overlay = this.add.graphics();
+        overlay.fillStyle(0x000000, 0.85);
+        overlay.fillRect(0, 0, this.scale.width, this.scale.height);
+        
+        const panelWidth = 700;
+        const panelHeight = 500;
+        const panelX = this.scale.width / 2 - panelWidth / 2;
+        const panelY = 50;
+        
+        const panel = this.add.graphics();
+        panel.fillStyle(0x2c3e50, 1);
+        panel.fillRoundedRect(panelX, panelY, panelWidth, panelHeight, 10);
+        panel.lineStyle(3, 0x3498db, 1);
+        panel.strokeRoundedRect(panelX, panelY, panelWidth, panelHeight, 10);
+        
+        this.add.text(this.scale.width / 2, panelY + 20, 'DECK MANAGER', {
+          fontSize: '24px',
+          fontFamily: 'Arial',
+          color: '#ecf0f1',
+          fontStyle: 'bold'
+        }).setOrigin(0.5, 0);
+        
+        const cost = GameState.getThinDeckCost();
+        this.add.text(this.scale.width / 2, panelY + 50, `Click a card to remove it (Cost: ${cost}G)`, {
+          fontSize: '14px',
+          fontFamily: 'Arial',
+          color: '#95a5a6'
+        }).setOrigin(0.5, 0);
+        
+        this.displayDeck(panelX + 20, panelY + 80, panelWidth - 40, panelHeight - 140);
+        this.createCloseButton(this.scale.width / 2, panelY + panelHeight - 30);
+      }
+
+      displayDeck(x, y, width, height) {
+        const allCards = GameState.deck.getAllCards();
+        const cardWidth = 50;
+        const cardHeight = 70;
+        const spacing = 10;
+        const cardsPerRow = Math.floor(width / (cardWidth + spacing));
+        
+        allCards.forEach((card, index) => {
+          const col = index % cardsPerRow;
+          const row = Math.floor(index / cardsPerRow);
+          
+          const cardX = x + col * (cardWidth + spacing);
+          const cardY = y + row * (cardHeight + spacing);
+          
+          this.createCardUI(cardX, cardY, cardWidth, cardHeight, card);
+        });
+      }
+
+      createCardUI(x, y, width, height, card) {
+        const container = this.add.container(x, y);
+        
+        const bg = this.add.graphics();
+        bg.fillStyle(0xffffff, 1);
+        bg.fillRoundedRect(0, 0, width, height, 4);
+        bg.lineStyle(2, 0x000000, 1);
+        bg.strokeRoundedRect(0, 0, width, height, 4);
+        container.add(bg);
+        
+        const suitColor = (card.suit === 'Hearts' || card.suit === 'Diamonds') ? '#ff0000' : '#000000';
+        
+        const rankText = this.add.text(width / 2, 15, card.rank, {
+          fontSize: '16px',
+          fontFamily: 'Arial',
+          color: suitColor,
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        container.add(rankText);
+        
+        const suitSymbols = {
+          'Hearts': '♥',
+          'Diamonds': '♦',
+          'Clubs': '♣',
+          'Spades': '♠'
+        };
+        
+        const suitText = this.add.text(width / 2, height - 15, suitSymbols[card.suit], {
+          fontSize: '20px',
+          fontFamily: 'Arial',
+          color: suitColor
+        }).setOrigin(0.5);
+        container.add(suitText);
+        
+        const valueText = this.add.text(width / 2, height / 2, card.getValue().toString(), {
+          fontSize: '12px',
+          fontFamily: 'Arial',
+          color: '#7f8c8d'
+        }).setOrigin(0.5);
+        container.add(valueText);
+        
+        bg.setInteractive(
+          new Phaser.Geom.Rectangle(0, 0, width, height),
+          Phaser.Geom.Rectangle.Contains
+        );
+        
+        bg.on('pointerover', () => {
+          bg.clear();
+          bg.fillStyle(0xffeecc, 1);
+          bg.fillRoundedRect(0, 0, width, height, 4);
+          bg.lineStyle(3, 0xf39c12, 1);
+          bg.strokeRoundedRect(0, 0, width, height, 4);
+        });
+        
+        bg.on('pointerout', () => {
+          bg.clear();
+          bg.fillStyle(0xffffff, 1);
+          bg.fillRoundedRect(0, 0, width, height, 4);
+          bg.lineStyle(2, 0x000000, 1);
+          bg.strokeRoundedRect(0, 0, width, height, 4);
+        });
+        
+        bg.on('pointerdown', () => {
+          this.removeCard(card);
+        });
+      }
+
+      removeCard(card) {
+        const result = GameState.thinDeck(card.id);
+        
+        if (result.success) {
+          this.showMessage(`Removed ${card.rank} of ${card.suit}`, 0x2ecc71);
+          this.time.delayedCall(1000, () => {
+            this.closeManager();
+          });
+        } else if (result.reason === 'INSUFFICIENT_GOLD') {
+          this.showMessage('Not enough gold!', 0xe74c3c);
+        } else if (result.reason === 'MIN_DECK_SIZE') {
+          this.showMessage('Deck at minimum size!', 0xe74c3c);
+        }
+      }
+
+      showMessage(text, color) {
+        const msg = this.add.text(this.scale.width / 2, 30, text, {
+          fontSize: '18px',
+          fontFamily: 'Arial',
+          color: '#ffffff',
+          backgroundColor: `#${color.toString(16).padStart(6, '0')}`,
+          padding: { x: 15, y: 10 },
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        this.tweens.add({
+          targets: msg,
+          alpha: 0,
+          duration: 1500,
+          onComplete: () => msg.destroy()
+        });
+      }
+
+      createCloseButton(x, y) {
+        const width = 150;
+        const height = 40;
+        
+        const bg = this.add.graphics();
+        bg.fillStyle(0xe74c3c, 1);
+        bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+        bg.lineStyle(2, 0xc0392b, 1);
+        bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+        
+        const text = this.add.text(x, y, 'CLOSE', {
+          fontSize: '16px',
+          fontFamily: 'Arial',
+          color: '#ffffff',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        bg.setInteractive(
+          new Phaser.Geom.Rectangle(x - width / 2, y - height / 2, width, height),
+          Phaser.Geom.Rectangle.Contains
+        );
+        
+        bg.on('pointerover', () => {
+          bg.clear();
+          bg.fillStyle(0xec7063, 1);
+          bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+          bg.lineStyle(2, 0xe74c3c, 1);
+          bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+        });
+        
+        bg.on('pointerout', () => {
+          bg.clear();
+          bg.fillStyle(0xe74c3c, 1);
+          bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+          bg.lineStyle(2, 0xc0392b, 1);
+          bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+        });
+        
+        bg.on('pointerdown', () => this.closeManager());
+      }
+
+      closeManager() {
+        this.scene.resume('ShopScene');
+        this.scene.get('ShopScene').refreshShop();
+        this.scene.stop();
+      }
+    }
+
+    // ============================================
+    // MAIN MENU SCENE
+    // ============================================
+    class MainMenuScene extends Phaser.Scene {
+      constructor() {
+        super({ key: 'MainMenuScene' });
+      }
+
+      create() {
+        this.cameras.main.setBackgroundColor(0x1a1a2e);
+        
+        this.createBackgroundPattern();
+        
+        const title = this.add.text(this.scale.width / 2, 120, 'CARD ROGUELITE', {
+          fontSize: '56px',
+          fontFamily: 'Arial',
+          color: '#ecf0f1',
+          fontStyle: 'bold',
+          stroke: '#2c3e50',
+          strokeThickness: 6
+        }).setOrigin(0.5);
+        
+        this.tweens.add({
+          targets: title,
+          scaleX: 1.05,
+          scaleY: 1.05,
+          duration: 1500,
+          yoyo: true,
+          repeat: -1,
+          ease: 'Sine.easeInOut'
+        });
+        
+        this.add.text(this.scale.width / 2, 180, 'Poker Meets Space Invaders', {
+          fontSize: '20px',
+          fontFamily: 'Arial',
+          color: '#95a5a6',
+          fontStyle: 'italic'
+        }).setOrigin(0.5);
+        
+        const suits = ['♠', '♥', '♦', '♣'];
+        suits.forEach((suit, i) => {
+          const x = this.scale.width / 2 - 100 + i * 70;
+          const color = (suit === '♥' || suit === '♦') ? '#e74c3c' : '#ecf0f1';
+          
+          const suitText = this.add.text(x, 230, suit, {
+            fontSize: '32px',
+            fontFamily: 'Arial',
+            color: color
+          }).setOrigin(0.5);
+          
+          this.tweens.add({
+            targets: suitText,
+            y: 220,
+            duration: 1000 + i * 200,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.easeInOut'
+          });
+        });
+        
+        this.createButton(this.scale.width / 2, 320, 'NEW GAME', () => this.startNewGame());
+        
+        if (this.hasSavedGame()) {
+          this.createButton(this.scale.width / 2, 390, 'CONTINUE', () => this.continueGame());
+        }
+        
+        this.createButton(this.scale.width / 2, 460, 'HOW TO PLAY', () => this.showInstructions());
+        
+        this.displayStats();
+        
+        this.add.text(this.scale.width / 2, this.scale.height - 20, 'A Roguelite Incremental Experience', {
+          fontSize: '12px',
+          fontFamily: 'Arial',
+          color: '#7f8c8d'
+        }).setOrigin(0.5);
+      }
+
+      createBackgroundPattern() {
+        const graphics = this.add.graphics();
+        graphics.lineStyle(1, 0x2c3e50, 0.3);
+        
+        for (let i = 0; i < 20; i++) {
+          const x = Math.random() * this.scale.width;
+          const y = Math.random() * this.scale.height;
+          graphics.strokeCircle(x, y, 20 + Math.random() * 30);
+        }
+      }
+
+      createButton(x, y, text, onClick) {
+        const width = 300;
+        const height = 50;
+        
+        const bg = this.add.graphics();
+        bg.fillStyle(0x3498db, 1);
+        bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 10);
+        bg.lineStyle(3, 0x2980b9, 1);
+        bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 10);
+        
+        const btnText = this.add.text(x, y, text, {
+          fontSize: '22px',
+          fontFamily: 'Arial',
+          color: '#ffffff',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        bg.setInteractive(
+          new Phaser.Geom.Rectangle(x - width / 2, y - height / 2, width, height),
+          Phaser.Geom.Rectangle.Contains
+        );
+        
+        bg.on('pointerover', () => {
+          bg.clear();
+          bg.fillStyle(0x5dade2, 1);
+          bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 10);
+          bg.lineStyle(3, 0x3498db, 1);
+          bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 10);
+          
+          this.tweens.add({
+            targets: btnText,
+            scaleX: 1.1,
+            scaleY: 1.1,
+            duration: 100
+          });
+        });
+        
+        bg.on('pointerout', () => {
+          bg.clear();
+          bg.fillStyle(0x3498db, 1);
+          bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 10);
+          bg.lineStyle(3, 0x2980b9, 1);
+          bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 10);
+          
+          this.tweens.add({
+            targets: btnText,
+            scaleX: 1,
+            scaleY: 1,
+            duration: 100
+          });
+        });
+        
+        bg.on('pointerdown', onClick);
+      }
+
+      displayStats() {
+        const stats = this.loadStats();
+        if (!stats) return;
+        
+        const y = 520;
+        this.add.text(this.scale.width / 2, y, 'PREVIOUS RUN:', {
+          fontSize: '14px',
+          fontFamily: 'Arial',
+          color: '#95a5a6',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        this.add.text(this.scale.width / 2, y + 20, `Wave ${stats.wave} | ${stats.kills} Kills | ${stats.gold}G Earned`, {
+          fontSize: '12px',
+          fontFamily: 'Arial',
+          color: '#7f8c8d'
+        }).setOrigin(0.5);
+      }
+
+      startNewGame() {
+        GameState.reset();
+        this.transitionToScene('ShopScene');
+      }
+
+      continueGame() {
+        SaveSystem.loadGame();
+        
+        if (GameState.phase === 'SHOP') {
+          this.transitionToScene('ShopScene');
+        } else {
+          this.transitionToScene('BattleScene');
+        }
+      }
+
+      showInstructions() {
+        this.scene.launch('InstructionsScene');
+      }
+
+      transitionToScene(sceneKey) {
+        const overlay = this.add.graphics();
+        overlay.fillStyle(0x000000, 0);
+        overlay.fillRect(0, 0, this.scale.width, this.scale.height);
+        
+        this.tweens.add({
+          targets: overlay,
+          alpha: 1,
+          duration: 500,
+          onComplete: () => {
+            this.scene.start(sceneKey);
+          }
+        });
+      }
+
+      hasSavedGame() {
+        return localStorage.getItem(SaveSystem.SAVE_KEY) !== null;
+      }
+
+      loadStats() {
+        const statsData = localStorage.getItem(SaveSystem.STATS_KEY);
+        if (!statsData) return null;
+        
+        try {
+          return JSON.parse(statsData);
+        } catch (e) {
+          return null;
+        }
+      }
+    }
+
+    // ============================================
+    // INSTRUCTIONS SCENE
+    // ============================================
+    class InstructionsScene extends Phaser.Scene {
+      constructor() {
+        super({ key: 'InstructionsScene' });
+      }
+
+      create() {
+        const overlay = this.add.graphics();
+        overlay.fillStyle(0x000000, 0.9);
+        overlay.fillRect(0, 0, this.scale.width, this.scale.height);
+        
+        const panelWidth = 650;
+        const panelHeight = 500;
+        const panelX = this.scale.width / 2 - panelWidth / 2;
+        const panelY = 50;
+        
+        const panel = this.add.graphics();
+        panel.fillStyle(0x2c3e50, 1);
+        panel.fillRoundedRect(panelX, panelY, panelWidth, panelHeight, 10);
+        panel.lineStyle(3, 0x3498db, 1);
+        panel.strokeRoundedRect(panelX, panelY, panelWidth, panelHeight, 10);
+        
+        this.add.text(this.scale.width / 2, panelY + 25, 'HOW TO PLAY', {
+          fontSize: '28px',
+          fontFamily: 'Arial',
+          color: '#ecf0f1',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        const instructions = [
+          '🎯 OBJECTIVE',
+          'Survive waves of enemies using card-powered attacks.',
+          'Purchase upgrades between waves to grow stronger.',
+          '',
+          '🃏 COMBAT SYSTEM',
+          '• Your turret auto-fires at the nearest enemy',
+          '• Each shot draws N cards from your deck',
+          '• Damage = Sum of card values × Poker multiplier',
+          '• Card values: 2-10 (face value), J/Q/K (10), A (11)',
+          '',
+          '🎰 POKER HANDS',
+          'Pair (×1.5) • Two Pair (×2.0) • Three of a Kind (×2.5)',
+          'Straight (×3.0) • Flush (×3.5) • Full House (×4.5)',
+          'Four of a Kind (×6.0) • Straight Flush (×8.0)',
+          'Royal Flush (×10.0)',
+          '',
+          '⚡ STRATEGY TIPS',
+          '• Remove low cards to improve your deck',
+          '• Add high-value cards from card packs',
+          '• Balance draw count vs. fire rate',
+          '• Time Jump skips ahead for higher rewards'
+        ];
+        
+        let yPos = panelY + 70;
+        instructions.forEach(line => {
+          const isBold = line.includes('🎯') || line.includes('🃏') || line.includes('🎰') || line.includes('⚡');
+          const fontSize = isBold ? '16px' : '13px';
+          const color = isBold ? '#3498db' : '#ecf0f1';
+          
+          this.add.text(panelX + 30, yPos, line, {
+            fontSize: fontSize,
+            fontFamily: 'Arial',
+            color: color,
+            fontStyle: isBold ? 'bold' : 'normal',
+            wordWrap: { width: panelWidth - 60 }
+          });
+          
+          yPos += isBold ? 25 : 18;
+        });
+        
+        this.createCloseButton(this.scale.width / 2, panelY + panelHeight - 30);
+      }
+
+      createCloseButton(x, y) {
+        const width = 150;
+        const height = 40;
+        
+        const bg = this.add.graphics();
+        bg.fillStyle(0x27ae60, 1);
+        bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+        bg.lineStyle(2, 0x229954, 1);
+        bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+        
+        const text = this.add.text(x, y, 'GOT IT!', {
+          fontSize: '16px',
+          fontFamily: 'Arial',
+          color: '#ffffff',
+          fontStyle: 'bold'
+        }).setOrigin(0.5);
+        
+        bg.setInteractive(
+          new Phaser.Geom.Rectangle(x - width / 2, y - height / 2, width, height),
+          Phaser.Geom.Rectangle.Contains
+        );
+        
+        bg.on('pointerover', () => {
+          bg.clear();
+          bg.fillStyle(0x2ecc71, 1);
+          bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+          bg.lineStyle(2, 0x27ae60, 1);
+          bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+        });
+        
+        bg.on('pointerout', () => {
+          bg.clear();
+          bg.fillStyle(0x27ae60, 1);
+          bg.fillRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+          bg.lineStyle(2, 0x229954, 1);
+          bg.strokeRoundedRect(x - width / 2, y - height / 2, width, height, 6);
+        });
+        
+        bg.on('pointerdown', () => {
+          this.scene.stop();
+        });
+      }
+    }
+
+    // ============================================
+    // GAME INITIALIZATION
+    // ============================================
+    const config = {
+      type: Phaser.AUTO,
+      width: 800,
+      height: 600,
+      backgroundColor: '#1a1a2e',
+      parent: 'game-container',
+      scale: {
+        mode: Phaser.Scale.FIT,
+        autoCenter: Phaser.Scale.CENTER_BOTH
+      },
+      scene: [
+        MainMenuScene,
+        BattleScene,
+        ShopScene,
+        DeckManagerScene,
+        InstructionsScene
+      ]
+    };
+
+    const game = new Phaser.Game(config);
+
+    window.addEventListener('beforeunload', () => {
+      SaveSystem.saveGame();
+      SaveSystem.saveStats();
+    });
+
+    window.game = game;
+
+    console.log('🎴 Card Roguelite initialized!');
+  </script>
+</body>
+</html>
